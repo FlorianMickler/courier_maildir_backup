@@ -1,4 +1,4 @@
-#!/usr/bin/python -tt
+#!/usr/bin/python3
 # vim:set et ts=4 sw=4 ai:
 
 """
@@ -60,25 +60,29 @@ import time
 def mkMaildir(path, ignoreExistError=False):
     """Make a Maildir structure rooted at 'path'"""
     try:
-        os.mkdir(path, 0700)
-    except OSError, (n,s):
+        os.mkdir(path, 0o700)
+    except OSError as xxx_todo_changeme2:
+        (n,s) = xxx_todo_changeme2.args
         if not ignoreExistError or n != 17:
-            raise OSError, (n,s)
+            raise OSError(n,s)
     try:
-        os.mkdir(os.path.join(path, 'tmp'), 0700)
-    except OSError, (n,s):
+        os.mkdir(os.path.join(path, 'tmp'), 0o700)
+    except OSError as xxx_todo_changeme3:
+        (n,s) = xxx_todo_changeme3.args
         if not ignoreExistError or n != 17:
-            raise OSError, (n,s)
+            raise OSError(n,s)
     try:
-        os.mkdir(os.path.join(path, 'new'), 0700)
-    except OSError, (n,s):
+        os.mkdir(os.path.join(path, 'new'), 0o700)
+    except OSError as xxx_todo_changeme4:
+        (n,s) = xxx_todo_changeme4.args
         if not ignoreExistError or n != 17:
-            raise OSError, (n,s)
+            raise OSError(n,s)
     try:
-        os.mkdir(os.path.join(path, 'cur'), 0700)
-    except OSError, (n,s):
+        os.mkdir(os.path.join(path, 'cur'), 0o700)
+    except OSError as xxx_todo_changeme5:
+        (n,s) = xxx_todo_changeme5.args
         if not ignoreExistError or n != 17:
-            raise OSError, (n,s)
+            raise OSError(n,s)
 
 class MaildirWriter(object):
 
@@ -95,7 +99,7 @@ class MaildirWriter(object):
         """
         if path != None:
             if not os.path.isdir(path):
-                raise ValueError, 'Path does not exist: %s' % path
+                raise ValueError('Path does not exist: %s' % path)
             self.path = path
         self.logger = logging.getLogger('MaildirWriter')
 
@@ -109,7 +113,7 @@ class MaildirWriter(object):
         if path != None:
             self.path = path
         if self.path == None or not os.path.isdir(self.path):
-            raise ValueError, 'Path does not exist'
+            raise ValueError('Path does not exist')
         tryCount = 1
         srcFile = msg.fp._file.name;
         (dstName, tmpFile, newFile, dstFile) = (None, None, None, None)
@@ -124,7 +128,8 @@ class MaildirWriter(object):
                 os.link(srcFile, tmpFile) # Copy into tmp
                 self.logger.debug("deliver: attempt link to %s" % newFile)
                 os.link(tmpFile, newFile) # Link into new
-            except OSError, (n, s):
+            except OSError as xxx_todo_changeme:
+                (n, s) = xxx_todo_changeme.args
                 self.logger.critical(
                         "deliver failed: %s (src=%s tmp=%s new=%s i=%d)" %
                         (s, srcFile, tmpFile, newFile, tryCount))
@@ -193,8 +198,7 @@ class MaildirMessage(rfc822.Message):
 
         s = self.getheader("Subject")
         try:
-            return u"".join(map(lambda x: x[0].decode(x[1] or 'ASCII', 'replace'),
-                                email.Header.decode_header(s)))
+            return "".join([x[0].decode(x[1] or 'ASCII', 'replace') for x in email.Header.decode_header(s)])
         except(LookupError):
             return s
 
@@ -392,7 +396,8 @@ class MaildirCleaner(object):
                     else:
                         self.log(logging.DEBUG, "Keeping #%d (fresh)" % i, msg)
                 self.stats['total'] += 1
-        except OSError, (n, s):
+        except OSError as xxx_todo_changeme1:
+            (n, s) = xxx_todo_changeme1.args
             if n == 2:
                 self.logger.critical("srcFolder does not exist or is not a valid maildir: %s (OSError errno %d (%s))" % (srcFolderPath, n, s))
             else:
@@ -424,20 +429,21 @@ try:
             ["help", "quiet", "verbose", "version",
              "age=", "keep-flagged-threads", "keep-unread-threads",
              "keep-read", "maildir-root=", "trial-run"])
-except getopt.GetoptError, (msg, opt):
+except getopt.GetoptError as xxx_todo_changeme6:
+    (msg, opt) = xxx_todo_changeme6.args
     logger.error("%s\n\n%s" % (msg, __doc__))
     sys.exit(2)
 output = None
 for o, a in opts:
     if o in ("-h", "--help"):
-        print __doc__
+        print(__doc__)
         sys.exit()
     if o in ("-q", "--quiet"):
         logging.disable(logging.WARNING - 1)
     if o in ("-v", "--verbose"):
         logging.disable(logging.DEBUG - 1)
     if o == "--version":
-        print __version__
+        print(__version__)
         sys.exit()
     if o in ("-n", "--trial-run"):
         cleaner.isTrialRun = True
