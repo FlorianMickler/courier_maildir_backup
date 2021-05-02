@@ -77,19 +77,19 @@ __version__ = "0.2.3"
 
 from pygraph.classes.graph import graph
 from pygraph.algorithms.traversal import traversal
-import email.Header
 import getopt
 import logging
 import mailbox
 import os
 import os.path
 import re
-import rfc822
+import email.message
+import email.utils
 import socket
 import string
 import sys
+import datetime
 import time
-
 
 def mkMaildir(path):
     """Make a Maildir structure rooted at 'path'"""
@@ -130,7 +130,7 @@ class MaildirWriter(object):
         if self.path == None or not os.path.isdir(self.path):
             raise ValueError('Path does not exist')
         tryCount = 1
-        srcFile = msg.fp._file.name;
+        srcFile = os.path.join(msg.path, msg.filename)
         (dstName, tmpFile, newFile, dstFile) = (None, None, None, None)
         while 1:
             try:
@@ -179,69 +179,59 @@ class MessageDateError(TypeError):
     pass
 
 
-class MaildirMessage(rfc822.Message):
+class MyMaildirMessage(mailbox.MaildirMessage):
     
     """An email message
 
     Has extra Maildir-specific attributes
     """
 
+    def parsePath(self, path, fname):
+        self.path = path
+        self.filename = fname
+        self.parseFName(fname)
+        self.recd_timestamp = os.stat("%s/%s" % (path,fname)).st_mtime
+        logger.debug("message_recd_timestamp: %s", self.recd_timestamp)
+    
+
+    def parseFName(self, fname):
+        self.flags = ""
+        m = re.search('.*:.*2,([DFPRST]+)', fname)
+        if m:
+            self.flags = m.group(1)
+    def getFlags(self):
+        return "2,%s" % self.get_flags();
+
+    def get_flags(self):
+        ret = ""
+        if self.flags:
+            ret = self.flags
+        return ret
+
     def isFlagged(self):
         """return true if the message is flagged as important"""
-        fname = self.fp._file.name
-        if re.search(r':.*F', fname) != None:
-            return True
-        return False
-
-    def getFlags(self):
-        """return the flag part of the message's filename"""
-        parts = self.fp._file.name.split(':')
-        if len(parts) == 2:
-            return parts[1]
-        return None
+        return "F" in self.get_flags()
 
     def isNew(self):
         """return true if the message is marked as unread"""
         # XXX should really be called isUnread
-        fname = self.fp._file.name
-        if re.search(r':.*S', fname) != None:
-            return False
-        return True
+        logger.debug("isNew: flags=%s, S not in Flags: %s" % (self.get_flags(), "S" not in
+        self.get_flags()))
+        return "S" not in self.get_flags()
 
-    def getSubject(self):
-        """get the message's subject as a unicode string"""
-
-        s = self.getheader("Subject")
-        try:
-            return "".join([x[0].decode(x[1] or 'ASCII', 'replace') for x in email.Header.decode_header(s)])
-        except(LookupError):
-            return s
-
-    def getSubjectHash(self):
+    def getSubjectNormalized(self):
         """get the message's subject in a "normalized" form
 
         This currently means lowercasing and removing any reply or forward
         indicators.
         """
-        s = self.getSubject()
+        s = str(self['Subject'])
         if s == None:
             return '(no subject)'
-        return re.sub(r'^(re|fwd?):\s*', '', string.strip(s.lower()))
-
-    def getMessageId(self):
-        return self.getheader('Message-ID')
-
-    def getInReplyTo(self):
-        irt = self.getheader('In-Reply-To')
-        if irt is None:
-            return None
-        # Handle an empty In-Reply-To gracefully (RT does generate those).
-        if len(irt.strip()) == 0:
-            return None
-        return irt
+        return re.sub(r'^(re|fwd?):\s*', '', s.lower().strip())
 
     def getReferences(self):
-        references = self.getheader('References')
+        references = self.get_all('References')
         if references is None:
             return []
         return [mid for mid in re.split('\s+', references) if mid[0] == '<' and mid[-1] == '>']
@@ -253,22 +243,15 @@ class MaildirMessage(rfc822.Message):
         the Date header can be missing or spoofed (and often is, by spammers).
         Throws a MessageDateError if the Date header is missing or invalid.
         """
-        dh = self.getheader('Date')
-        if dh == None: 
-            return None
-        try:
-            return time.mktime(rfc822.parsedate(dh))
-        except ValueError:
-            raise MessageDateError("message has missing or bad Date")
-        except TypeError:  # gets thrown by mktime if parsedate returns None
-            raise MessageDateError("message has missing or bad Date")
-        except OverflowError:
-            raise MessageDateError("message has missing or bad Date")
+        dString = self['Date']
+        if dString:
+            dString = email.utils.parsedate_to_datetime(dString)
+        return dString
 
     def getDateRecd(self):
         """Get the time the message was received"""
         # XXX check that stat returns time in UTC, fix if not
-        return os.stat(self.fp._file.name)[8]
+        return datetime.datetime.fromtimestamp(self.recd_timestamp)
 
     def getDateSentOrRecd(self):
         """Get the time the message was sent, fall back on time received"""
@@ -283,8 +266,13 @@ class MaildirMessage(rfc822.Message):
     def getAge(self):
         """Get the number of seconds since the message was received"""
         msgTime = self.getDateRecd()
-        msgAge = time.mktime(time.gmtime()) - msgTime
-        return msgAge / (60*60*24)
+        msgAge = datetime.datetime.today() - msgTime
+        logger.debug("self.getDateRecd: %s", self.getDateRecd())
+        logger.debug("self.get_date(): %s", self.get_date())
+        logger.debug("msgTime(getDateRecd):%s", msgTime)
+        logger.debug("msgAge(today-msgTime):%s", msgAge)
+        logger.debug("getAge returns: %s", msgAge.total_seconds() / 3600 / 24)
+        return msgAge.total_seconds() / 3600 / 24
 
 
 class MaildirCleaner(object):
@@ -333,16 +321,24 @@ class MaildirCleaner(object):
             path = self.folderBase
         else:
             path = os.path.join(self.folderBase, self.folderPrefix + folderName)
-        maildir = mailbox.Maildir(path, MaildirMessage, create=False)
+        maildir = mailbox.Maildir(path, factory=MyMaildirMessage, create=False)
         self.keepMsgIds = dict()
         wantedMsgIds = list()
         references = graph()
-        for i, msg in enumerate(maildir):
+        items = maildir.items()
+        for i, item in enumerate(items):
+            (key,msg) = item
+            fileName = maildir._toc[key]
+            self.logger.debug("maildir:%s %s" % (path, fileName))
+            msg.parsePath(path, fileName)
+            self.logger.debug("%d: keep %s?", i,
+                str(fileName)) 
             if i % 1000 == 0:
                 self.logger.debug("Processed %d mails...", i)
-            mid, irt = msg.getMessageId(), msg.getInReplyTo()
+            mid, irt = msg['Message-ID'], msg['InReplyTo']
             if mid is None:
-                self.logger.debug("Mail without a message ID found (%d): %s", i, msg.getSubjectHash())
+                self.logger.debug("Mail without a message ID found (%d): %s",
+                i, msg.getSubjectNormalized())
                 continue
             if not references.has_node(mid):
                 references.add_node(mid)
@@ -362,10 +358,10 @@ class MaildirCleaner(object):
                         references.add_edge((mid, ref))
             if self.keepFlaggedThreads and msg.isFlagged():
                 wantedMsgIds.append(mid)
-                self.logger.debug("Flagged (%d): %s -- %s", i, msg.getSubjectHash(), mid)
+                self.logger.debug("Flagged (%d): %s -- %s", i, msg.getSubjectNormalized(), mid)
             if self.keepUnreadThreads and msg.isNew():
                 wantedMsgIds.append(mid)
-                self.logger.debug("Unread (%d): %s -- %s", i, msg.getSubjectHash(), mid)
+                self.logger.debug("Unread (%d): %s -- %s", i, msg.getSubjectNormalized(), mid)
         for wmid in wantedMsgIds:
             for tmid in traversal(references, wmid, 'pre'):
                 self.keepMsgIds[tmid] = 1
@@ -409,40 +405,46 @@ class MaildirCleaner(object):
         else:
             path = os.path.join(self.folderBase, self.folderPrefix + folderName)
 
-        maildir = mailbox.Maildir(path, MaildirMessage, create=False)
+        maildir = mailbox.Maildir(path, factory=MyMaildirMessage, create=False)
 
         fakeMsg = ""
         if self.isTrialRun: 
             fakeMsg = "(Not really) "
 
         # Move old messages
-        for i, msg in enumerate(maildir):
+        items = maildir.items()
+        for i, item in enumerate(items):
+            (key,msg) = item
+            msg.parsePath(path, maildir._toc[key])
             if self.keepFlaggedThreads == True \
-                    and msg.getMessageId() in self.keepMsgIds:
+                    and msg['Message-ID'] in self.keepMsgIds:
                 self.log(logging.DEBUG, "Keeping #%d (topic flagged)" % i, msg)
             else:
+                self.log(logging.DEBUG, "msg.getAge: %s, minAge: %s,"\
+                "self.keepRead: %s, msg.isNew(): %s" % ( msg.getAge(), minAge,
+                self.keepRead, msg.isNew()), msg)
                 if (msg.getAge() >= minAge) and ((not self.keepRead) or (self.keepRead and msg.isNew())):
                     if mode == 'trash':
                         self.log(logging.INFO, "%sTrashing #%d (old)" %
                                  (fakeMsg, i), msg)
                         if not self.isTrialRun:
                             self.trashWriter.deliver(msg)
-                            os.unlink(msg.fp._file.name)
+                            os.unlink(os.path.join(msg.path, msg.filename))
                     elif mode == 'delete':
                         self.log(logging.INFO, "%sDeleting #%d (old)" % 
                                  (fakeMsg, i), msg)
                         if not self.isTrialRun:
-                            os.unlink(msg.fp._file.name)
+                            os.unlink(os.path.join(msg.path, msg.filename))
                     else: # mode == 'archive'
                         # Determine subfolder path
-                        mdate = time.gmtime(msg.getDateSentOrRecd())
-                        datePart = str(mdate[0])
+                        date = msg.getDateSentOrRecd().timetuple()
+                        datePart = str(date[0]) #year
                         if self.archiveHierDepth > 1:
                             datePart += self.folderSeperator \
-                                        + time.strftime("%m", mdate)
+                                        + str(date[1]) #month
                         if self.archiveHierDepth > 2:
                             datePart += self.folderSeperator \
-                                        + time.strftime("%d", mdate)
+                                        + str(date[2]) # day
                         subFolder = archiveFolder + self.folderSeperator \
                                     + datePart
                         sfPath = os.path.join(self.folderBase, 
@@ -455,7 +457,7 @@ class MaildirCleaner(object):
                                 mkMaildir(sfPath)
                             # Deliver
                             self.__mdWriter.deliver(msg, sfPath)
-                            os.unlink(msg.fp._file.name)
+                            os.unlink(os.path.join(msg.path, msg.filename))
                     self.stats[mode] += 1
                 else:
                     self.log(logging.DEBUG, "Keeping #%d (fresh)" % i, msg)
@@ -463,10 +465,10 @@ class MaildirCleaner(object):
 
     def log(self, lvl, text, msgObj):
         """Log some text with the subject of a message"""
-        subj = msgObj.getSubject()
+        subj = msgObj['Subject']
         if subj == None:
             subj = "(no subject)"
-        self.logger.log(lvl, text + ": " + subj)
+        self.logger.log(lvl, text + ": " + str(subj))
 
 
 # Defaults
