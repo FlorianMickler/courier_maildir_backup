@@ -17,6 +17,11 @@ COMMANDS
   trash   - move old message to trash folder
   delete  - permanently delete old messages
 
+INSTALL HELP
+    needs https://github.com/Shoobx/python-graph as a dependency
+
+
+
 OPTIONS
   -h, --help
       Show this help.
